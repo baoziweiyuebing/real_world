@@ -662,6 +662,7 @@ def generate_video(
         metric_strs.append(f"{k}={v:.2f}")
 
     video_name = f"episode={episode_id}-ckpt={checkpoint_idx}-" + "-".join(metric_strs)
+    print(f"Generating video {video_name}")
     if "disk" in video_option:
         assert video_dir is not None
         images_to_video(images, video_dir, video_name, fps=fps)

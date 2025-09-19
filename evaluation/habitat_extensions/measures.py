@@ -218,8 +218,22 @@ class NDTW(Measure):
                 with gzip.open(config.GT_PATH.format(split=config.SPLIT, role=role), "rt") as f:
                     self.gt_json.update(json.load(f))
         else:
-            with gzip.open(config.GT_PATH.format(split=config.SPLIT), "rt") as f:
-                self.gt_json = json.load(f)
+            gt_path = config.GT_PATH.format(split=config.SPLIT)
+            print(f"Loading ground truth from: {gt_path}")
+
+            if gt_path.endswith(".json.gz"):
+                # 处理 gzip 压缩的 JSON 文件
+                with gzip.open(gt_path, "rt") as f:
+                    json_obj = json.load(f)
+            elif gt_path.endswith(".json"):
+                # 处理未压缩的 JSON 文件
+                with open(gt_path, "r", encoding="utf-8") as f:
+                    json_obj = json.load(f)
+            else:
+                # 抛出不支持的文件格式异常
+                raise ValueError(f"不支持的数据集文件格式: {gt_path}，仅支持 .json 和 .json.gz")
+
+            self.gt_json = json_obj
 
         super().__init__()
 

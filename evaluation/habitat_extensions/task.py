@@ -63,14 +63,29 @@ class VLNCEDatasetV1(Dataset):
         if config is None:
             return
 
+        # import ipdb; ipdb.set_trace()
         dataset_filename = config.DATA_PATH.format(split=config.SPLIT)
-        with gzip.open(dataset_filename, "rt") as f:
-            self.from_json(
-                f.read(),
-                scenes_dir=config.SCENES_DIR,
-                num_chunks=config.NUM_CHUNKS,
-                chunk_idx=config.CHUNK_IDX,
-            )
+
+        # 检查文件后缀，选择对应的打开方式
+        if dataset_filename.endswith(".json.gz"):
+            # 处理 gzip 压缩的 JSON 文件
+            with gzip.open(dataset_filename, "rt") as f:
+                json_content = f.read()
+        elif dataset_filename.endswith(".json"):
+            # 处理未压缩的 JSON 文件
+            with open(dataset_filename, "r", encoding="utf-8") as f:
+                json_content = f.read()
+        else:
+            # 抛出不支持的文件格式异常
+            raise ValueError(f"不支持的数据集文件格式: {dataset_filename}，仅支持 .json 和 .json.gz")
+
+        # 调用 from_json 方法解析内容
+        self.from_json(
+            json_content,
+            scenes_dir=config.SCENES_DIR,
+            num_chunks=config.NUM_CHUNKS,
+            chunk_idx=config.CHUNK_IDX,
+        )
 
         if ALL_SCENES_MASK not in config.CONTENT_SCENES:
             scenes_to_load = set(config.CONTENT_SCENES)
@@ -99,6 +114,7 @@ class VLNCEDatasetV1(Dataset):
             episode["episode_id"] = str(episode["episode_id"])
             episode["trajectory_id"] = str(episode["trajectory_id"])
 
+            # import ipdb; ipdb.set_trace()
             episode = VLNExtendedEpisode(**episode)
 
             if scenes_dir is not None:
@@ -122,7 +138,11 @@ class VLNCEDatasetV1(Dataset):
 
     @staticmethod
     def check_config_paths_exist(config: Config) -> bool:
-        return os.path.exists(config.DATA_PATH.format(split=config.SPLIT)) and os.path.exists(config.SCENES_DIR)
+        data_path = config.DATA_PATH.format(split=config.SPLIT)
+        scenes_dir = config.SCENES_DIR
+        print(f"Checking if dataset file exists: {data_path}")
+        print(f"Checking if scenes directory exists: {scenes_dir}")
+        return os.path.exists(data_path) and os.path.exists(scenes_dir)
 
 
 @registry.register_dataset(name="RxR-VLN-CE-v1")
