@@ -114,10 +114,12 @@ class NaVILATrainer(BaseVLNCETrainer):
                 config.RESULTS_DIR,
                 f"{split}_{self.num_chunks}-{self.chunk_idx}.json",
             )
-            if os.path.exists(fname):
-                logger.info("skipping -- evaluation exists.")
-                return
+            print(f'rerun {fname} results !!!')
+            # if os.path.exists(fname):
+            #     logger.info("skipping -- evaluation exists.")
+            #     return
 
+        # 数据集在环境里构建的
         envs = construct_envs_auto_reset_false(config, get_env_class(config.ENV_NAME))
         observations = envs.reset()
         observations = extract_instruction_tokens(observations, self.config.TASK_CONFIG.TASK.INSTRUCTION_SENSOR_UUID)
@@ -397,3 +399,244 @@ class NaVILATrainer(BaseVLNCETrainer):
                     self.config.EVAL_CKPT_PATH_DIR,
                     writer,
                 )
+    
+    # TODO: 这段代码纯是框架，还没跑通过，先占个位
+    def inference(self, scene_id: str, instruction: str, save_video: bool = True, save_results: bool = True, output_dir: str = None) -> dict:
+        """
+        带视频和结果保存功能的纯推理接口
+        :param scene_id: 目标场景ID
+        :param instruction: 导航指令
+        :param save_video: 是否保存视频
+        :param save_results: 是否保存结果
+        :param output_dir: 输出目录，默认自动生成
+        :return: 包含路径、动作序列、成功率等的结果字典
+        """
+        import time
+        import json
+        import os
+        from datetime import datetime
+        from habitat.utils.visualizations.utils import images_to_video
+        
+        # 记录开始时间
+        start_time = time.time()
+        
+        # 1. 加载模型（复用 eval 中的模型加载逻辑）
+        model_path = self.config.EVAL_CKPT_PATH_DIR
+        model_name = os.path.basename(os.path.normpath(model_path))
+        tokenizer, model, image_processor, context_len = load_pretrained_model(model_path, model_name)
+        model = model.cuda()
+
+        # 2. 配置推理环境
+        config = self.config.clone()
+        config.defrost()
+        
+        # 设置自定义场景ID
+        config.TASK_CONFIG.SCENE = scene_id
+        
+        # 禁用数据集依赖
+        config.TASK_CONFIG.DATASET.SPLIT = ""
+        config.TASK_CONFIG.DATASET.ROLES = ["guide"]
+        
+        # 配置视频保存
+        if save_video:
+            config.VIDEO_OPTION = ["disk"]  # 启用视频保存到磁盘
+        else:
+            config.VIDEO_OPTION = []
+            
+        # 配置结果保存
+        config.EVAL.SAVE_RESULTS = save_results
+        
+        # 禁用自动重置和随机化
+        config.TASK_CONFIG.ENVIRONMENT.ITERATOR_OPTIONS.SHUFFLE = False
+        config.TASK_CONFIG.ENVIRONMENT.ITERATOR_OPTIONS.MAX_SCENE_REPEAT_STEPS = -1
+        
+        # 配置输出目录
+        if output_dir is None:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            output_dir = os.path.join("inference_results", f"{scene_id}_{timestamp}")
+        config.OUTPUT_DIR = output_dir
+        os.makedirs(output_dir, exist_ok=True)
+        
+        config.use_pbar = False
+        config.freeze()
+
+        # 3. 构建单环境实例
+        envs = construct_envs_auto_reset_false(config, get_env_class(config.ENV_NAME))
+        envs.current_episodes()[0].instruction.instruction_text = instruction
+        observations = envs.reset()
+        observations = extract_instruction_tokens(
+            observations, self.config.TASK_CONFIG.TASK.INSTRUCTION_SENSOR_UUID
+        )
+        batch = batch_obs(observations, self.device)
+        batch = apply_obs_transforms_batch(batch, self.obs_transforms)
+
+        # 4. 初始化推理状态变量
+        past_rgbs = [[] for _ in range(envs.num_envs)]
+        action_sequence = []
+        path_coords = []
+        success = False
+        steps = 0
+        queue_actions = []
+        video_frames = []  # 存储视频帧
+
+        # 5. 执行推理循环
+        while envs.num_envs > 0:
+            current_episodes = envs.current_episodes()
+            steps += 1
+
+            # 记录当前位置
+            if "position" in observations[0]:
+                path_coords.append(observations[0]["position"].tolist())
+                
+            # 保存视频帧
+            if save_video and "rgb" in observations[0]:
+                video_frames.append(observations[0]["rgb"])
+
+            # 处理动作队列
+            if len(queue_actions) > 0:
+                action = queue_actions.pop(0)
+                outputs = envs.step([action])
+                action_sequence.append(action)
+            else:
+                # 生成下一步动作（复用 eval 中的LLM推理逻辑）
+                with torch.no_grad():
+                    # 处理当前视觉观测
+                    curr_rgb = Image.fromarray(np.uint8(batch[0]["rgb"].cpu().numpy())).convert("RGB")
+                    past_and_current_rgbs = past_rgbs[0] + [curr_rgb]
+                    num_video_frames = model.config.num_video_frames
+                    past_and_current_rgbs = sample_and_pad_images(past_and_current_rgbs, num_frames=num_video_frames)
+
+                    # 构建LLM提示词
+                    interleaved_images = "<image>\n" * (len(past_and_current_rgbs) - 1)
+                    question = (
+                        f"Imagine you are a robot programmed for navigation tasks. You have been given a video "
+                        f'of historical observations {interleaved_images}, and current observation <image>\n. Your assigned task is: "{instruction}" '
+                        f"Analyze this series of images to decide your next action, which could be turning left or right by a specific "
+                        f"degree, moving forward a certain distance, or stop if the task is completed."
+                    )
+
+                    # LLM对话模板和输入处理
+                    conv_mode = "llama_3"
+                    conv = conv_templates[conv_mode].copy()
+                    conv.append_message(conv.roles[0], question)
+                    conv.append_message(conv.roles[1], None)
+                    prompt = conv.get_prompt()
+
+                    # 图像和文本编码
+                    images_tensor = process_images(past_and_current_rgbs, image_processor, model.config).to(
+                        model.device, dtype=torch.float16
+                    )
+                    input_ids = (
+                        tokenizer_image_token(prompt, tokenizer, IMAGE_TOKEN_INDEX, return_tensors="pt")
+                        .unsqueeze(0)
+                        .cuda()
+                    )
+
+                    # LLM生成动作指令
+                    stop_str = conv.sep if conv.sep_style != SeparatorStyle.TWO else conv.sep2
+                    stopping_criteria = KeywordsStoppingCriteria([stop_str], tokenizer, input_ids)
+                    with torch.inference_mode():
+                        output_ids = model.generate(
+                            input_ids,
+                            images=images_tensor.half().cuda(),
+                            do_sample=False,
+                            temperature=0.0,
+                            max_new_tokens=32,
+                            use_cache=True,
+                            stopping_criteria=[stopping_criteria],
+                            pad_token_id=tokenizer.eos_token_id,
+                        )
+                    outputs_text = tokenizer.batch_decode(output_ids, skip_special_tokens=True)[0].strip()
+                    if outputs_text.endswith(stop_str):
+                        outputs_text = outputs_text[: -len(stop_str)].strip()
+
+                    # 解析动作
+                    patterns = {
+                        0: re.compile(r"\bstop\b", re.IGNORECASE),
+                        1: re.compile(r"\bmov(e|ing) forward\b", re.IGNORECASE),
+                        2: re.compile(r"\bturn(ing)? left\b", re.IGNORECASE),
+                        3: re.compile(r"\bturn(ing)? right\b", re.IGNORECASE),
+                    }
+                    def map_to_action(s):
+                        for action, pattern in patterns.items():
+                            if pattern.search(s):
+                                return action
+                        return 1  # 默认前进
+                    action = map_to_action(outputs_text)
+                    action_sequence.append(action)
+
+                    # 处理连续动作
+                    if action == 1:  # 前进
+                        try:
+                            match = re.search(r"move forward (\d+) cm", outputs_text)
+                            distance = int(match.group(1))
+                        except:
+                            distance = 25
+                        distance = min([25, 50, 75], key=lambda x: abs(x - distance))
+                        queue_actions = [1] * (int(distance // 25) - 1)
+                        outputs = envs.step([1])
+                    elif action == 2:  # 左转
+                        try:
+                            match = re.search(r"turn left (\d+) degree", outputs_text)
+                            degree = int(match.group(1))
+                        except:
+                            degree = 15
+                        degree = min([15, 30, 45], key=lambda x: abs(x - degree))
+                        queue_actions = [2] * (int(degree // 15) - 1)
+                        outputs = envs.step([2])
+                    elif action == 3:  # 右转
+                        try:
+                            match = re.search(r"turn right (\d+) degree", outputs_text)
+                            degree = int(match.group(1))
+                        except:
+                            degree = 15
+                        degree = min([15, 30, 45], key=lambda x: abs(x - degree))
+                        queue_actions = [3] * (int(degree // 15) - 1)
+                        outputs = envs.step([3])
+                    else:  # 停止
+                        outputs = envs.step([0])
+
+            # 处理环境输出
+            observations, _, dones, infos = [list(x) for x in zip(*outputs)]
+
+            # 检查是否完成
+            if dones[0] or action == 0:
+                success = infos[0].get("success", False) if "success" in infos[0] else (action == 0)
+                break
+
+            # 更新历史帧和批量观测
+            past_rgbs[0].append(Image.fromarray(batch[0]["rgb"].cpu().numpy()).convert("RGB"))
+            observations = extract_instruction_tokens(
+                observations, self.config.TASK_CONFIG.TASK.INSTRUCTION_SENSOR_UUID
+            )
+            batch = batch_obs(observations, self.device)
+            batch = apply_obs_transforms_batch(batch, self.obs_transforms)
+
+        # 保存视频
+        if save_video and video_frames:
+            video_path = os.path.join(output_dir, "navigation_video.mp4")
+            images_to_video(video_frames, video_path, fps=10)  # 10fps的视频
+            
+        # 清理环境
+        envs.close()
+
+        # 整理结果
+        result = {
+            "scene_id": scene_id,
+            "instruction": instruction,
+            "success": success,
+            "steps": steps,
+            "action_sequence": action_sequence,
+            "path_coords": path_coords,
+            "execution_time": time.time() - start_time,
+            "output_dir": output_dir
+        }
+        
+        # 保存结果到JSON文件
+        if save_results:
+            result_path = os.path.join(output_dir, "inference_result.json")
+            with open(result_path, "w", encoding="utf-8") as f:
+                json.dump(result, f, indent=2, ensure_ascii=False)
+        
+        return result
+    
