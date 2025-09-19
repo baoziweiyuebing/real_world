@@ -1,0 +1,36 @@
+TASK_CONFIG:
+  TYPE: Nav-v0
+  DATASET:
+    TYPE: R2R-v1
+    SPLIT: val_seen
+    SCENES_DIR: ./data/scenes
+  ENVIRONMENT_ID: ""  # 将由代码动态设置
+  TASK:
+    INSTRUCTION: ""  # 将由代码动态设置
+    SUCCESS_DISTANCE: 0.5
+    SENSORS:
+      - RGB_SENSOR
+      - DEPTH_SENSOR
+      - SEMANTIC_SENSOR
+    MEASUREMENTS:
+      - SUCCESS
+      - DISTANCE_TO_GOAL
+  SIMULATOR:
+    AGENT_0:
+      SENSORS:
+        - RGB_SENSOR
+        - DEPTH_SENSOR
+        - SEMANTIC_SENSOR
+    HABITAT_SIM_V0:
+      GPU_DEVICE_ID: 0
+      ALLOW_SLIDING: False
+
+INFERENCE:
+  OUTPUT_DIR: ./inference_results
+  AGENT_TYPE: navila  # NaVILA智能体类型
+  MAX_STEPS: 500  # 最大导航步数
+
+LOGGING:
+  LOG_FILE: inference.log
+  LOG_LEVEL: INFO
+    

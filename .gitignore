@@ -2,7 +2,7 @@
 *_dev
 8b
 dev/
-config.json
+
 eval_output/
 eval-result/
 hostfile
@@ -59,3 +59,7 @@ evaluation/habitat-sim
 evaluation/data
 evaluation/eval_out
 aoutputs
+
+# json
+config.json
+evaluation/cur_config.json
