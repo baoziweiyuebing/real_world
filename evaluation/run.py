@@ -85,21 +85,21 @@ def run_exp(exp_config: str, run_type: str, num_chunks: int, chunk_idx: int, opt
         trainer.train()
     elif run_type == "eval":
         trainer.eval()
-    elif run_type == "inference":
-        # TODO: 执行推理并保存视频和结果
-        # 这段代码还没跑通过，占个位置
-        result = trainer.inference(
-            scene_id="habitat_apt_01",
-            instruction="移动到红色桌子旁并停止",
-            save_video=True,
-            save_results=True,
-            output_dir="my_inference_results"  # 可选，不指定则自动生成
-        )
+    # elif run_type == "inference":
+    #     # TODO: 执行推理并保存视频和结果
+    #     # 这段代码还没跑通过，占个位置
+    #     result = trainer.inference(
+    #         scene_id="habitat_apt_01",
+    #         instruction="移动到红色桌子旁并停止",
+    #         save_video=True,
+    #         save_results=True,
+    #         output_dir="my_inference_results"  # 可选，不指定则自动生成
+    #     )
 
-        # 打印结果信息
-        print(f"推理完成，结果已保存到: {result['output_dir']}")
-        print(f"视频路径: {os.path.join(result['output_dir'], 'navigation_video.mp4')}")
-        print(f"成功率: {'成功' if result['success'] else '失败'}")
+    #     # 打印结果信息
+    #     print(f"推理完成，结果已保存到: {result['output_dir']}")
+    #     print(f"视频路径: {os.path.join(result['output_dir'], 'navigation_video.mp4')}")
+    #     print(f"成功率: {'成功' if result['success'] else '失败'}")
 
 
 if __name__ == "__main__":
