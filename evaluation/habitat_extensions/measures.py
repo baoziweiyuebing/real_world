@@ -397,10 +397,12 @@ class TopDownMapVLNCE(Measure):
 
     def update_metric(self, *args: Any, **kwargs: Any) -> None:
         self._step_count += 1
+        agent_position = self._sim.get_agent_state().position
+        # print(f"Agent position: {agent_position}")
         (
             house_map,
             map_agent_pos,
-        ) = self.update_map(self._sim.get_agent_state().position)
+        ) = self.update_map(agent_position)
 
         self._metric = {
             "map": house_map,

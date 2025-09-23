@@ -1,7 +1,8 @@
+import os
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from typing import List, Dict, Any
-import evaluation.inference as run
+import inference as run
 
 # 初始化FastAPI应用
 app = FastAPI(
@@ -41,6 +42,7 @@ def infer(request: InferenceRequest):
         )
         return result
     except Exception as e:
+        raise e
         raise HTTPException(status_code=500, detail=str(e))
 
 # 批量推理接口（可选）

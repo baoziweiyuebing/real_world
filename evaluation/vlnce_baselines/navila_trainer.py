@@ -104,6 +104,7 @@ class NaVILATrainer(BaseVLNCETrainer):
         config.VIDEO_DIR = os.path.join(config.RESULTS_DIR, "videos")
         config.use_pbar = not is_slurm_batch_job()
 
+        # 因为这里 VIDEO_OPTION = ["disk"]，所以需要俯视图的视角画图
         if len(config.VIDEO_OPTION) > 0:
             config.TASK_CONFIG.TASK.MEASUREMENTS.append("TOP_DOWN_MAP_VLNCE")
 
@@ -114,7 +115,7 @@ class NaVILATrainer(BaseVLNCETrainer):
                 config.RESULTS_DIR,
                 f"{split}_{self.num_chunks}-{self.chunk_idx}.json",
             )
-            print(f'rerun {fname} results !!!')
+            print(f'\n\nWarning: Rerun {fname} results !!!\n\n')
             # if os.path.exists(fname):
             #     logger.info("skipping -- evaluation exists.")
             #     return
@@ -153,10 +154,8 @@ class NaVILATrainer(BaseVLNCETrainer):
             current_episodes = envs.current_episodes()
 
             if len(queue_actions) > 0:
-                print(f"using queue...{queue_actions[0]}")
                 outputs = envs.step([queue_actions[0]])
                 queue_actions.pop(0)
-                print(f"queue length after using...{len(queue_actions)}")
 
             else:
                 with torch.no_grad():

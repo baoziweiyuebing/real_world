@@ -8,5 +8,5 @@ export HABITAT_SIM_LOG=quiet
 export MAGNUM_LOG=quiet
 
 # 启动服务
-echo "启动NaVILA推理服务..."
-uvicorn service:app --host 0.0.0.0 --port 8000 --workers 4
+echo "开发模式启动NaVILA推理服务（自动重载）..."
+CUDA_VISIBLE_DEVICES="6" uvicorn service:app --host 0.0.0.0 --port 8000 --reload

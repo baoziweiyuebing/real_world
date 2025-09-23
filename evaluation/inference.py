@@ -1,8 +1,9 @@
+import os
 import uuid
 import random
 from typing import Dict, Any
-from vlnce_baselines.config.default import get_config
-from vlnce_baselines.inference_agents import nonlearning_inference
+from evaluation.vlnce_baselines.config.default import get_config
+from evaluation.vlnce_baselines.inference_agents import nonlearning_inference
 
 def single_inference(instruction: str, env_id: str) -> Dict[str, Any]:
     """
@@ -16,19 +17,22 @@ def single_inference(instruction: str, env_id: str) -> Dict[str, Any]:
     temp_output_dir = f"./temp_inference/{uuid.uuid4()}"  # 生成唯一临时目录
     
     # 动态配置参数
-    config = get_config(
-        base_config_path,
-        opts=[
-            f"TASK_CONFIG.DATASET.SCENES_DIR=./data/scene_datasets/mp3d",  # 场景文件目录
-            f"TASK_CONFIG.ENVIRONMENT_ID={env_id}",          # 设置环境ID
-            f"TASK_CONFIG.TASK.INSTRUCTION={instruction}",   # 设置指令
-            f"INFERENCE.OUTPUT_DIR={temp_output_dir}",       # 临时输出目录
-            f"TASK_CONFIG.SEED={random.randint(0, 10000)}"   # 随机种子
-        ]
-    )
+    config = get_config(base_config_path)
+
+    print(f'config: {config}')
     
     # 2. 执行推理
     result = nonlearning_inference(config, return_result=True)
+    result = {
+                "success": True,
+                "instruction": instruction,
+                "env_id": env_id,
+                "path": [],
+                "steps": 0,
+                "time_elapsed": 0.0,
+                "distance_to_goal": 0.0,
+                "error": ''
+            }
     
     # 3. 清理临时文件（可选）
     # import shutil
