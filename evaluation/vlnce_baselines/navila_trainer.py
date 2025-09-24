@@ -124,7 +124,17 @@ class NaVILATrainer(BaseVLNCETrainer):
         # 数据集在环境里构建的
         envs = construct_envs_auto_reset_false(config, get_env_class(config.ENV_NAME))
         observations = envs.reset()
+        # import ipdb; ipdb.set_trace()
+        # ipdb> [k for k in observations[0].keys()]
+        # ['rgb', 'depth', 'instruction', 'shortest_path_sensor', 'progress']
+        # observations[0]['instruction'] : {'text': 'Walk through the bedroom and out of the door. And then walk left. Continue into the bedroom with a round mirror on the wall and butterfly sculpture. ', 'tokens': [0], 'trajectory_id': '132'}
+        
+        # self.config.TASK_CONFIG.TASK.INSTRUCTION_SENSOR_UUID 是 'instruction'
+        # 这里会把 instruction 那个字典，变成 token 里的 token_id 列表，方便后面转为 tensor 统一处理
+        # 其实这个 token_id 后面也没用到，就用了 RGB
         observations = extract_instruction_tokens(observations, self.config.TASK_CONFIG.TASK.INSTRUCTION_SENSOR_UUID)
+        # import ipdb; ipdb.set_trace()
+
         batch = batch_obs(observations, self.device)
         batch = apply_obs_transforms_batch(batch, self.obs_transforms)
 
@@ -136,7 +146,9 @@ class NaVILATrainer(BaseVLNCETrainer):
         if len(config.VIDEO_OPTION) > 0:
             os.makedirs(config.VIDEO_DIR, exist_ok=True)
 
-        num_eps = sum(envs.number_of_episodes)
+        num_eps = sum(envs.number_of_episodes) # 测试的episode个数
+        # import ipdb; ipdb.set_trace()
+
         if config.EVAL.EPISODE_COUNT > -1:
             num_eps = min(config.EVAL.EPISODE_COUNT, num_eps)
 
@@ -146,15 +158,20 @@ class NaVILATrainer(BaseVLNCETrainer):
         )
         start_time = time.time()
 
+        # 只能跑一个 envs
         assert envs.num_envs == 1
 
+        # 用来存储拆解的多步相同的action的
         queue_actions = []
 
         while envs.num_envs > 0 and len(stats_episodes) < num_eps:
 
             current_episodes = envs.current_episodes()
+            # current_episodes = [VLNExtendedEpisode(episode_id='36', scene_id='data/inference_scene_datasets/mp3d/TbHJrupSAjP/TbHJrupSAjP.glb', start_position=[1.1446900367736816, 3.4365439414978027, -9.352140426635742], start_rotation=[-0.0, 0.8660254037844385, -0.0, -0.5000000000000002], info={'geodesic_distance': 7.18794059753418}, _shortest_path_cache=<habitat_sim._ext.habitat_sim_bindings.MultiGoalShortestPath object at 0x7fc9e6f44a30>, start_room=None, shortest_paths=None, goals=[NavigationGoal(position=[2.638849973678589, 3.4244003295898438, -2.374039888381958], radius=3.0)], reference_path=[[1.1446900367736816, 3.4365439414978027, -9.352140426635742], [2.124690055847168, 3.493797779083252, -9.706689834594727], [1.8453099727630615, 3.600543260574341, -7.446040153503418], [2.1461100578308105, 3.5395541191101074, -6.301770210266113], [2.1451499462127686, 3.560312509536743, -5.003729820251465], [2.3382298946380615, 3.487471103668213, -3.7762300968170166], [2.638849973678589, 3.4244003295898438, -2.374039888381958]], instruction=InstructionData(instruction_text='Walk through the bedroom and out of the door. And then walk left. Continue into the bedroom with a round mirror on the wall and butterfly sculpture. ', instruction_tokens=[0]), trajectory_id='132')]
+            # import ipdb; ipdb.set_trace();
 
             if len(queue_actions) > 0:
+                # queue_actions 里面有好几个连续的相同的连续动作，用于大角度转向拆解或者前进远距离的拆解
                 outputs = envs.step([queue_actions[0]])
                 queue_actions.pop(0)
 
@@ -164,6 +181,8 @@ class NaVILATrainer(BaseVLNCETrainer):
 
                     past_and_current_rgbs = past_rgbs[0] + [curr_rgb]
                     num_video_frames = model.config.num_video_frames
+                    # print(f"num_video_frames: {num_video_frames}") # 8
+                    # import ipdb; ipdb.set_trace()
 
                     past_and_current_rgbs = sample_and_pad_images(past_and_current_rgbs, num_frames=num_video_frames)
 
@@ -218,7 +237,7 @@ class NaVILATrainer(BaseVLNCETrainer):
                     if outputs.endswith(stop_str):
                         outputs = outputs[: -len(stop_str)]
                     outputs = outputs.strip()
-                    print(f"\n\noutputs: {outputs}")
+                    print(f"\n\nModel generation outputs: {outputs}")
                     """
                     outputs: The next action is move forward 75 cm.
                     outputs: The next action is turn left 15 degree.
@@ -290,7 +309,26 @@ class NaVILATrainer(BaseVLNCETrainer):
                 else:  # 0, stop
                     outputs = envs.step([cur_action])
 
+            # 每走一步，开始观察
             observations, _, dones, infos = [list(x) for x in zip(*outputs)]
+            # observations[0] 的 keys ['rgb', 'depth', 'instruction', 'shortest_path_sensor', 'progress']
+            # dones: [False] or [True]
+            """
+            [{'distance_to_goal': 7.18794059753418, 'success': 0.0, 'spl': 0.0, 'ndtw': 0.3457310169237625, 'path_length': 0.0, 'oracle_success': 0.0, 'steps_taken': 1.0, 'oracle_spl': 0.0, 'top_down_map_vlnce': {'map': array([[0, 0, 0, ..., 0, 0, 0],
+       [0, 0, 0, ..., 0, 0, 0],
+       [0, 0, 0, ..., 0, 0, 0],
+       ...,
+       [0, 0, 0, ..., 0, 0, 0],
+       [0, 0, 0, ..., 0, 0, 0],
+       [0, 0, 0, ..., 0, 0, 0]], dtype=uint8), 'fog_of_war_mask': array([[0, 0, 0, ..., 0, 0, 0],
+       [0, 0, 0, ..., 0, 0, 0],
+       [0, 0, 0, ..., 0, 0, 0],
+       ...,
+       [0, 0, 0, ..., 0, 0, 0],
+       [0, 0, 0, ..., 0, 0, 0],
+       [0, 0, 0, ..., 0, 0, 0]], dtype=uint8), 'agent_map_coord': (285, 455), 'agent_angle': 0.785398183011901, 'bounds': {'lower': array([ -5.77249 ,  -2.7756  , -13.687768], dtype=float32), 'upper': array([9.773885 , 8.5683155, 1.937618 ], dtype=float32)}, 'meters_per_px': 0.015182007104158401}}]
+            """
+            # import ipdb; ipdb.set_trace();
 
             # reset envs and observations if necessary
             for i in range(envs.num_envs):
@@ -341,7 +379,10 @@ class NaVILATrainer(BaseVLNCETrainer):
             batch = apply_obs_transforms_batch(batch, self.obs_transforms)
 
             envs_to_pause = []
+            # 如果只有一个 episode 的话，那返回的还是第一个 episode
             next_episodes = envs.current_episodes()
+            # import ipdb; ipdb.set_trace();
+            # print(next_episodes)
 
             for i in range(envs.num_envs):
                 if next_episodes[i].episode_id in stats_episodes:
@@ -354,6 +395,7 @@ class NaVILATrainer(BaseVLNCETrainer):
                 rgb_frames,
             )
 
+        # while 结束 关闭环境；如果是多次任务推理场景，可能不能关闭环境，得等所有结束了才行
         envs.close()
         if config.use_pbar:
             pbar.close()
