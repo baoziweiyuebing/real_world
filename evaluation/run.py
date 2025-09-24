@@ -12,6 +12,7 @@ from habitat_baselines.common.baseline_registry import baseline_registry
 from vlnce_baselines.config.default import get_config
 from vlnce_baselines.nonlearning_agents import evaluate_agent, nonlearning_inference
 
+import math
 
 def main():
     parser = argparse.ArgumentParser()
