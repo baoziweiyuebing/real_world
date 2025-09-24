@@ -3,7 +3,7 @@ import uuid
 import random
 from typing import Dict, Any
 from evaluation.vlnce_baselines.config.default import get_config
-from evaluation.vlnce_baselines.inference_agents import nonlearning_inference
+from evaluation.vlnce_baselines.inference_agents import NaVILAInferencer
 
 def single_inference(instruction: str, env_id: str) -> Dict[str, Any]:
     """
@@ -22,7 +22,8 @@ def single_inference(instruction: str, env_id: str) -> Dict[str, Any]:
     print(f'config: {config}')
     
     # 2. 执行推理
-    result = nonlearning_inference(config, return_result=True)
+    inferencer = NaVILAInferencer(config)
+    result = inferencer.inference(instruction, env_id)
     result = {
                 "success": True,
                 "instruction": instruction,

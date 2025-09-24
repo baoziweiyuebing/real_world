@@ -44,7 +44,7 @@ class NaVILAInferencer(BaseVLNCETrainer):
         self.chunk_idx = chunk_idx
         super().__init__(config)
 
-    def nonlearning_inference(self, return_result: bool = False) -> Optional[Dict[str, Any]]:
+    def inference(self, instruction, env_id):
         """
         执行非学习型智能体的推理，支持返回结果或仅保存到文件
         :param config: 推理配置
@@ -143,7 +143,5 @@ class NaVILAInferencer(BaseVLNCETrainer):
         env.close()
         
         # 按需返回结果
-        if return_result:
-            return results
-        return None
+        return results
     
