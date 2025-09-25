@@ -26,7 +26,7 @@ dist
 # Log
 *.log
 *.log.*
-
+~/habitat-lab
 # Data
 !**/alpaca-data-conversation.json
 
@@ -58,8 +58,11 @@ evaluation/habitat-lab
 evaluation/habitat-sim
 evaluation/data
 evaluation/eval_out
+evaluation/navila-llama3-8b-8f
 aoutputs
 
 # json
 config.json
 evaluation/cur_config.json
+
+/habitat-lab/
