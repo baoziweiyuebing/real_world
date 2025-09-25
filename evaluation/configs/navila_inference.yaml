@@ -44,4 +44,5 @@ ENV_NAME: VLNCEInferenceEnv
 EVAL:
     USE_CKPT_CONFIG: false
     SPLIT: inference
+    MAX_STEPS: 50
     EPISODE_COUNT: -1

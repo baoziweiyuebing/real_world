@@ -314,7 +314,7 @@ class NaVILATrainer(BaseVLNCETrainer):
             # observations[0] 的 keys ['rgb', 'depth', 'instruction', 'shortest_path_sensor', 'progress']
             # dones: [False] or [True]
             """
-            [{'distance_to_goal': 7.18794059753418, 'success': 0.0, 'spl': 0.0, 'ndtw': 0.3457310169237625, 'path_length': 0.0, 'oracle_success': 0.0, 'steps_taken': 1.0, 'oracle_spl': 0.0, 'top_down_map_vlnce': {'map': array([[0, 0, 0, ..., 0, 0, 0],
+            infos [{'distance_to_goal': 7.18794059753418, 'success': 0.0, 'spl': 0.0, 'ndtw': 0.3457310169237625, 'path_length': 0.0, 'oracle_success': 0.0, 'steps_taken': 1.0, 'oracle_spl': 0.0, 'top_down_map_vlnce': {'map': array([[0, 0, 0, ..., 0, 0, 0],
        [0, 0, 0, ..., 0, 0, 0],
        [0, 0, 0, ..., 0, 0, 0],
        ...,
