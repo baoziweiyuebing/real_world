@@ -10,6 +10,6 @@ POST {{base_url}}/infer
 Content-Type: {{content_type}}
 
 {
-    "instruction": "移动到沙发旁2",
+    "instruction": "Find the bedroom with a round mirror on the wall and butterfly sculpture. ",
     "env_id": "living_room_003"
 }

@@ -16,6 +16,7 @@ import numpy as np
 import torch
 import tqdm
 from habitat import logger
+from habitat.utils.visualizations.utils import images_to_video
 from habitat.utils.visualizations.utils import append_text_to_image
 from habitat_baselines.common.baseline_registry import baseline_registry
 from habitat_baselines.common.environments import get_env_class
@@ -29,11 +30,29 @@ from vlnce_baselines.common.aux_losses import AuxLosses
 from vlnce_baselines.common.base_il_trainer import BaseVLNCETrainer
 from vlnce_baselines.common.env_utils import construct_envs, construct_envs_auto_reset_false
 from vlnce_baselines.common.utils import extract_instruction_tokens
+from vlnce_baselines.actions import *
 
 from llava.constants import DEFAULT_IMAGE_TOKEN, IMAGE_TOKEN_INDEX
 from llava.conversation import SeparatorStyle, conv_templates
 from llava.mm_utils import KeywordsStoppingCriteria, get_model_name_from_path, process_images, tokenizer_image_token
 from llava.model.builder import load_pretrained_model
+
+
+def sample_and_pad_images(images, num_frames=8, width=512, height=512):
+    frames = copy.deepcopy(images)
+
+    if len(frames) < num_frames:
+        padding_frames = num_frames - len(frames)
+        while len(frames) < num_frames:
+            frames.insert(0, Image.new("RGB", (width, height), color=(0, 0, 0)))
+    else:
+        padding_frames = 0
+
+    latest_frame = frames[-1]
+    sampled_indices = np.linspace(0, len(frames) - 1, num=num_frames - 1, endpoint=False, dtype=int)
+    sampled_frames = [frames[i] for i in sampled_indices] + [latest_frame]
+
+    return sampled_frames
 
 
 @baseline_registry.register_trainer(name="inferencer")
@@ -42,27 +61,53 @@ class NaVILAInferencer(BaseVLNCETrainer):
     def __init__(self, config=None, num_chunks=1, chunk_idx=0):
         self.num_chunks = num_chunks
         self.chunk_idx = chunk_idx
+        config.defrost()
+        config.LOG_METRICS = False
+        config.EVAL_SAVE_RESULTS = False
+        config.freeze()
         super().__init__(config)
+    
+    @staticmethod
+    def _pause_envs(
+        envs_to_pause,
+        envs,
+        batch,
+        rgb_frames=None,
+    ):
+        # pausing envs with no new episode
+        if len(envs_to_pause) > 0:
+            state_index = list(range(envs.num_envs))
+            for idx in reversed(envs_to_pause):
+                state_index.pop(idx)
+                envs.pause_at(idx)
 
-    def inference(self, instruction, env_id):
+            # indexing along the batch dimensions
+            for k, v in batch.items():
+                batch[k] = v[state_index]
+
+            if rgb_frames is not None:
+                rgb_frames = [rgb_frames[i] for i in state_index]
+
+        return (
+            envs,
+            batch,
+            rgb_frames,
+        )
+    
+    def inference(self, new_instruction, env_id, tokenizer, model, image_processor):
         """
         执行非学习型智能体的推理，支持返回结果或仅保存到文件
         :param config: 推理配置
         :param return_result: 是否返回推理结果
         :return: 推理结果字典（当return_result为True时）
         """
+
+        max_step = self.config.EVAL.MAX_STEPS
         
-        config = self.config.clone()
-        # 加载模型
-        checkpoint_path = config.EVAL_CKPT_PATH_DIR
-        print(f"Loading model from: {checkpoint_path}")
-
-        # build model
-        import os
+        checkpoint_path = self.config.EVAL_CKPT_PATH_DIR
         model_name = os.path.basename(os.path.normpath(checkpoint_path))
-        tokenizer, model, image_processor, context_len = load_pretrained_model(checkpoint_path, model_name)
-        model = model.cuda()
 
+        config = self.config
         split = config.EVAL.SPLIT
 
         config.defrost()
@@ -72,76 +117,285 @@ class NaVILAInferencer(BaseVLNCETrainer):
         config.TASK_CONFIG.TASK.NDTW.SPLIT = split
         config.TASK_CONFIG.ENVIRONMENT.ITERATOR_OPTIONS.SHUFFLE = False
         config.TASK_CONFIG.ENVIRONMENT.ITERATOR_OPTIONS.MAX_SCENE_REPEAT_STEPS = -1
-        config.TASK_CONFIG.DATASET.NUM_CHUNKS = 1
-        config.TASK_CONFIG.DATASET.CHUNK_IDX = 0
+        config.TASK_CONFIG.DATASET.NUM_CHUNKS = self.num_chunks
+        config.TASK_CONFIG.DATASET.CHUNK_IDX = self.chunk_idx
         config.RESULTS_DIR = os.path.join(
             config.RESULTS_DIR, model_name, config.TASK_CONFIG.DATASET.TYPE, config.TASK_CONFIG.DATASET.SPLIT
         )
         os.makedirs(config.RESULTS_DIR, exist_ok=True)
         config.VIDEO_DIR = os.path.join(config.RESULTS_DIR, "videos")
-        config.use_pbar = True
+        config.use_pbar = not is_slurm_batch_job()
 
-        # 初始化环境
-        env = construct_envs_auto_reset_false(config, get_env_class(config.ENV_NAME))
-        observations = env.reset()
-        observations = extract_instruction_tokens(observations, config.TASK_CONFIG.TASK.INSTRUCTION_SENSOR_UUID)
+        # 因为这里 VIDEO_OPTION = ["disk"]，所以需要俯视图的视角画图
+        if len(config.VIDEO_OPTION) > 0:
+            config.TASK_CONFIG.TASK.MEASUREMENTS.append("TOP_DOWN_MAP_VLNCE")
+
+        config.freeze()
+
+        # 数据集在环境里构建的
+        envs = construct_envs_auto_reset_false(config, get_env_class(config.ENV_NAME))
+        observations = envs.reset()
+
+        observations = extract_instruction_tokens(observations, self.config.TASK_CONFIG.TASK.INSTRUCTION_SENSOR_UUID)
+        
+
         batch = batch_obs(observations, self.device)
         batch = apply_obs_transforms_batch(batch, self.obs_transforms)
 
-        # TODO: 还没写完
+        stats_episodes = {}
+
+        past_rgbs = [[] for _ in range(envs.num_envs)]
+        rgb_frames = [[] for _ in range(envs.num_envs)]  # this is for visualization, contains text and map
+
+        if len(config.VIDEO_OPTION) > 0:
+            os.makedirs(config.VIDEO_DIR, exist_ok=True)
+
+        num_eps = sum(envs.number_of_episodes) # 测试的episode个数
+        # import ipdb; ipdb.set_trace()
+
+        if config.EVAL.EPISODE_COUNT > -1:
+            num_eps = min(config.EVAL.EPISODE_COUNT, num_eps)
+
+        pbar = tqdm.tqdm(total=num_eps) if config.use_pbar else None
+        log_str = (
+            f"[Ckpt: {checkpoint_path}]" " [Episodes evaluated: {evaluated}/{total}]" " [Time elapsed (s): {time}]"
+        )
+        start_time = time.time()
+
+        assert envs.num_envs == 1
+
+        # 用来存储拆解的多步相同的action的
+        queue_actions = []
 
         
-        # 记录开始时间
-        start_time = time.time()
-        
-        # 获取当前 episode（根据环境ID和指令）
-        episode = env.current_episode
-        assert isinstance(episode, NavigationEpisode), "必须是导航任务场景"
-        
-        # 执行导航逻辑（这里简化实现，实际应替换为NaVILA的核心推理）
-        path = []
-        success = False
-        steps = 0
-        
-        # 模拟导航过程（实际中应调用模型推理）
-        while not env.episode_over:
-            # 获取当前观测
-            observations = env.step(env.action_space.sample())  # 替换为实际动作生成
+        cur_step = 0
+
+        stop_flag = False
+
+        while not stop_flag:
+
+            cur_step += 1
+            print(f"\n--- Step {cur_step}/{max_step} ---")
+
+            current_episodes = envs.current_episodes()
+
+            if len(queue_actions) > 0:
+                # queue_actions 里面有好几个连续的相同的连续动作，用于大角度转向拆解或者前进远距离的拆解
+                outputs = envs.step([queue_actions[0]])
+                queue_actions.pop(0)
+
+            else:
+                with torch.no_grad():
+                    curr_rgb = Image.fromarray(np.uint8(batch[0]["rgb"].cpu().numpy())).convert("RGB")
+
+                    past_and_current_rgbs = past_rgbs[0] + [curr_rgb]
+                    num_video_frames = model.config.num_video_frames
+
+                    past_and_current_rgbs = sample_and_pad_images(past_and_current_rgbs, num_frames=num_video_frames)
+
+                    # instruction = current_episodes[0].instruction.instruction_text
+
+                    instruction = new_instruction
+
+                    print(f"\n\nInstruction: {instruction}\n\n")
+
+                    interleaved_images = "<image>\n" * (len(past_and_current_rgbs) - 1)
+
+                    frame_length = len(past_and_current_rgbs)
+
+                    question = (
+                        f"Imagine you are a robot programmed for navigation tasks. You have been given a video "
+                        f'of historical observations {interleaved_images}, and current observation <image>\n. Your assigned task is: "{instruction}" '
+                        f"Analyze this series of images to decide your next action, which could be turning left or right by a specific "
+                        f"degree, moving forward a certain distance, or stop if the task is completed."
+                    )
+
+                    conv_mode = "llama_3"
+                    conv = conv_templates[conv_mode].copy()
+                    conv.append_message(conv.roles[0], question)
+                    conv.append_message(conv.roles[1], None)
+                    prompt = conv.get_prompt()
+
+                    images_tensor = process_images(past_and_current_rgbs, image_processor, model.config).to(
+                        model.device, dtype=torch.float16
+                    )
+                    input_ids = (
+                        tokenizer_image_token(prompt, tokenizer, IMAGE_TOKEN_INDEX, return_tensors="pt")
+                        .unsqueeze(0)
+                        .cuda()
+                    )
+
+                    stop_str = conv.sep if conv.sep_style != SeparatorStyle.TWO else conv.sep2
+                    keywords = [stop_str]
+                    stopping_criteria = KeywordsStoppingCriteria(keywords, tokenizer, input_ids)
+
+                    with torch.inference_mode():
+                        output_ids = model.generate(
+                            input_ids,
+                            images=images_tensor.half().cuda(),
+                            do_sample=False,
+                            temperature=0.0,
+                            max_new_tokens=32,
+                            use_cache=True,
+                            stopping_criteria=[stopping_criteria],
+                            pad_token_id=tokenizer.eos_token_id,
+                        )
+
+                    outputs = tokenizer.batch_decode(output_ids, skip_special_tokens=True)[0]
+                    outputs = outputs.strip()
+
+                    
+
+                    if outputs.endswith(stop_str):
+                        outputs = outputs[: -len(stop_str)]
+                    outputs = outputs.strip()
+                    print(f"\n\nModel generation outputs: {outputs}")
+                    """
+                    outputs: The next action is move forward 75 cm.
+                    outputs: The next action is turn left 15 degree.
+                    outputs: The next action is turn right 15 degree.
+                    outputs: I think I should stop because I have finished the instruction.
+                    """
+
+
+
+                    # Define the regex patterns for each action
+                    patterns = {
+                        ACTION_STOP: re.compile(r"\bstop\b", re.IGNORECASE),
+                        ACTION_MOVE_FORWARD: re.compile(r"\bis move forward\b", re.IGNORECASE),
+                        ACTION_TURN_LEFT: re.compile(r"\bis turn left\b", re.IGNORECASE),
+                        ACTION_TURN_RIGHT: re.compile(r"\bis turn right\b", re.IGNORECASE),
+                    }
+
+                    
+
+                    # Function to map a string to an action integer
+                    def map_string_to_action(s):
+                        for action, pattern in patterns.items():
+                            if pattern.search(s):
+                                return action
+                        return None  # Return None if no match is found
+
+                    try:
+                        cur_action = map_string_to_action(outputs)
+                    except:
+                        cur_action = ACTION_MOVE_FORWARD
+
+                    print(f"cur_action: {ACTION_ID_TO_NAME[cur_action]}")
+
+                if cur_action == ACTION_MOVE_FORWARD:
+                    try:
+                        match = re.search(r"move forward (\d+) cm", outputs)
+                        distance = int(match.group(1))
+                    except:
+                        distance = 25
+                    if (distance % 25) != 0:
+                        distance = min([25, 50, 75], key=lambda x: abs(x - distance))
+                    outputs = envs.step([ACTION_MOVE_FORWARD])
+
+                    for _ in range(int(distance // 25) - 1):
+                        queue_actions.append(ACTION_MOVE_FORWARD)
+
+                elif cur_action == ACTION_TURN_LEFT:
+                    try:
+                        match = re.search(r"turn left (\d+) degree", outputs)
+                        degree = int(match.group(1))
+                    except:
+                        degree = 15
+                    if (degree % 15) != 0:
+                        degree = min([15, 30, 45], key=lambda x: abs(x - degree))
+                    outputs = envs.step([ACTION_TURN_LEFT])
+
+                    for _ in range(int(degree // 15) - 1):
+                        queue_actions.append(ACTION_TURN_LEFT)
+
+                elif cur_action == ACTION_TURN_RIGHT:
+                    try:
+                        match = re.search(r"turn right (\d+) degree", outputs)
+                        degree = int(match.group(1))
+                    except:
+                        degree = 15
+                    if (degree % 15) != 0:
+                        degree = min([15, 30, 45], key=lambda x: abs(x - degree))
+                    outputs = envs.step([ACTION_TURN_RIGHT])
+
+                    for _ in range(int(degree // 15) - 1):
+                        queue_actions.append(ACTION_TURN_RIGHT)
+
+                else:  # 0, stop
+                    outputs = envs.step([cur_action])
+
+            # 每走一步，开始观察
+            observations, _, dones, infos = [list(x) for x in zip(*outputs)]
+
+            # reset envs and observations if necessary
+            past_rgbs[0].append(Image.fromarray(batch[0]["rgb"].cpu().numpy()).convert("RGB"))
+
+            if len(config.VIDEO_OPTION) > 0:
+                frame = observations_to_image(observations[0], infos[0])
+                frame = append_text_to_image(frame, current_episodes[0].instruction.instruction_text)
+                rgb_frames[0].append(frame)
+
+            if cur_step >= max_step:
+                print(f"达到最大步数 {max_step}，强制结束当前任务")
+                stop_flag = True
             
-            # 记录路径点
-            current_position = observations["robot_state"]["position"]
-            path.append(current_position.tolist())
-            steps += 1
+            if dones[0] or stop_flag:
+                stop_flag = True
+
+                ep_id = current_episodes[0].episode_id
+                stats_episodes[ep_id] = infos[0]
+                observations[0] = envs.reset_at(0)[0]
+                past_rgbs[0] = []
+
+                if config.use_pbar:
+                    pbar.update()
+                else:
+                    logger.info(
+                        log_str.format(
+                            evaluated=len(stats_episodes),
+                            total=num_eps,
+                            time=round(time.time() - start_time),
+                        )
+                    )
+
+                if len(config.VIDEO_OPTION) > 0:
+                    from datetime import datetime
+                    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                    video_name = f'inference_demo_{timestamp}_{ep_id}'
+                    images_to_video(rgb_frames[0], config.VIDEO_DIR, video_name, fps=4)
+                    if 'top_down_map_vlnce' in stats_episodes[ep_id]:
+                        del stats_episodes[ep_id]["top_down_map_vlnce"]
+                    rgb_frames[0] = []
+
             
-            # 检查是否成功到达目标
-            if observations["success"]:
-                success = True
-                break
+            
+            observations = extract_instruction_tokens(
+                observations,
+                self.config.TASK_CONFIG.TASK.INSTRUCTION_SENSOR_UUID,
+            )
+            batch = batch_obs(observations, self.device)
+            batch = apply_obs_transforms_batch(batch, self.obs_transforms)
+
+            envs_to_pause = []
+            # 如果只有一个 episode 的话，那返回的还是第一个 episode
+            next_episodes = envs.current_episodes()
+            # import ipdb; ipdb.set_trace();
+            # print(next_episodes)
+
+            if next_episodes[0].episode_id in stats_episodes:
+                envs_to_pause.append(0)
+
+            (envs, batch, rgb_frames,) = self._pause_envs(
+                envs_to_pause,
+                envs,
+                batch,
+                rgb_frames,
+            )
+
+        # while 结束 关闭环境；如果是多次任务推理场景，可能不能关闭环境，得等所有结束了才行
+        envs.close()
+        if config.use_pbar:
+            pbar.close()
         
-        # 计算耗时
-        time_elapsed = time.time() - start_time
-        
-        # 整理结果
-        results = {
-            "instruction": episode.instruction.text,
-            "env_id": episode.scene_id,
-            "success": success,
-            "path": path,
-            "steps": steps,
-            "time_elapsed": time_elapsed,
-            "distance_to_goal": observations.get("distance_to_goal", 0.0)
-        }
-        
-        # 保存结果到文件（保留原功能）
-        output_dir = config.INFERENCE.OUTPUT_DIR
-        import os
-        os.makedirs(output_dir, exist_ok=True)
-        with open(os.path.join(output_dir, "result.json"), "w") as f:
-            json.dump(results, f, indent=2)
-        
-        # 关闭环境
-        env.close()
-        
-        # 按需返回结果
-        return results
-    
+        return 1
