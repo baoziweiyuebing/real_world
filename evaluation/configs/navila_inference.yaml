@@ -10,7 +10,7 @@ TASK_CONFIG:
     TYPE: VLN-CE-v1
     SPLIT: inference
     DATA_PATH: data/examples/{split}/{split}_formatted_filtered.json
-    SCENES_DIR: data/inference_scene_datasets/
+    SCENES_DIR: data/scene_datasets/
   ENVIRONMENT_ID: ""  # 将由代码动态设置
   TASK:
     INSTRUCTION: ""  # 将由代码动态设置
@@ -37,7 +37,7 @@ LOGGING:
   LOG_LEVEL: INFO
 
 
-EVAL_CKPT_PATH_DIR: /mnt/data6/wangbing/models/navila-llama3-8b-8f
+EVAL_CKPT_PATH_DIR: /home/js/navila_real/NaVILA/evaluation/navila-llama3-8b-8f
 RESULTS_DIR: ../aoutputs/eval_r2r_infer_service_out/
 ENV_NAME: VLNCEInferenceEnv
 

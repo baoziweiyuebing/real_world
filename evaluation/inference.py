@@ -15,10 +15,11 @@ config = get_config(base_config_path)
 # checkpoint_path = '/mnt/data6/wangbing/models/navila-llama3-8b-8f'
 checkpoint_path = config.EVAL_CKPT_PATH_DIR
 # build model
-model_name = os.path.basename(os.path.normpath(checkpoint_path))
+# model_name = os.path.basename(os.path.normpath(checkpoint_path))
 # TODO: 暂时注释 为了加快debug速度
-tokenizer, model, image_processor, context_len = load_pretrained_model(checkpoint_path, model_name)
-model = model.cuda()
+
+tokenizer, model, image_processor, context_len = load_pretrained_model(checkpoint_path, 'navila-llama3-8b-8f')
+# model = model.cuda()
 
 
 def single_inference(instruction: str, env_id: str) -> Dict[str, Any]:
@@ -38,17 +39,17 @@ def single_inference(instruction: str, env_id: str) -> Dict[str, Any]:
     # 2. 执行推理
     inferencer = NaVILAInferencer(config)
     result = inferencer.inference(instruction, env_id, tokenizer, model, image_processor)
-    result = {
-                "success": True,
-                "instruction": instruction,
-                "env_id": env_id,
-                "path": [],
-                "steps": 0,
-                "time_elapsed": 0.0,
-                "distance_to_goal": 0.0,
-                "error": ''
-            }
-    
+    # result = {
+    #             "success": True,
+    #             "instruction": instruction,
+    #             "env_id": env_id,
+    #             "path": [],
+    #             "steps": 0,
+    #             "time_elapsed": 0.0,
+    #             "distance_to_goal": 0.0,
+    #             "error": ''
+    #         }
+    #
     # 3. 清理临时文件（可选）
     # import shutil
     # try:

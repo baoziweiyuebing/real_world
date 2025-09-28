@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-CKPT_PATH=/mnt/data6/wangbing/models/navila-llama3-8b-8f
+CKPT_PATH=/home/js/navila_real/NaVILA/evaluation/navila-llama3-8b-8f
 EXP_CONFIG=vlnce_baselines/config/r2r_baselines/r2r_inference_config.yaml
 # EXP_CONFIG=vlnce_baselines/config/r2r_baselines/r2r_all_config.yaml
 
@@ -13,7 +13,7 @@ mkdir -p $DEBUG_OUT_DIR
 # --run-type eval \
 # --run-type inference \
 
-CUDA_VISIBLE_DEVICES="6" python run.py \
+CUDA_VISIBLE_DEVICES="0" python run.py \
     --exp-config $EXP_CONFIG \
     --run-type eval \
     --num-chunks 1 \

@@ -35,4 +35,4 @@ DATASET:
     TYPE: VLN-CE-v1
     SPLIT: inference
     DATA_PATH: data/examples/{split}/{split}_formatted_filtered.json
-    SCENES_DIR: data/inference_scene_datasets/
+    SCENES_DIR: data/scene_datasets/
