@@ -58,3 +58,9 @@ evaluation/habitat-lab
 evaluation/habitat-sim
 evaluation/data
 evaluation/eval_out
+
+
+*.mp4
+
+navila-llama3-8b-8f/
+/evaluation/navila-llama3-8b-8f/*
